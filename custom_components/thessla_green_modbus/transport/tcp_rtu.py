@@ -12,10 +12,12 @@ from .base import BaseModbusTransport
 from .crc import append_crc as _append_crc
 from .crc import crc16 as _crc16
 from .raw import (
+    _MAX_READ_BITS,
     _MAX_READ_REGISTERS,
     _MAX_SLAVE_ID,
     _MAX_WRITE_REGISTERS,
     _MIN_SLAVE_ID,
+    RawModbusBitResponse,
     RawModbusResponse,
     RawModbusWriteResponse,
 )
@@ -123,6 +125,11 @@ class RawRtuOverTcpTransport(BaseModbusTransport):
             raise ModbusIOException(f"Invalid read count={count}; expected 1-{_MAX_READ_REGISTERS}")
 
     @staticmethod
+    def _validate_bit_read_count(count: int) -> None:
+        if not (1 <= count <= _MAX_READ_BITS):
+            raise ModbusIOException(f"Invalid bit read count={count}; expected 1-{_MAX_READ_BITS}")
+
+    @staticmethod
     def _validate_write_count(qty: int) -> None:
         if not (1 <= qty <= _MAX_WRITE_REGISTERS):
             raise ModbusIOException(
@@ -130,11 +137,11 @@ class RawRtuOverTcpTransport(BaseModbusTransport):
             )
 
     @staticmethod
-    def _build_write_single_frame(slave_id: int, address: int, value: int) -> bytes:
+    def _build_write_single_pdu(slave_id: int, function: int, address: int, value: int) -> bytes:
         payload = bytes(
             [
                 slave_id & 0xFF,
-                6,
+                function & 0xFF,
                 (address >> 8) & 0xFF,
                 address & 0xFF,
                 (value >> 8) & 0xFF,
@@ -142,6 +149,16 @@ class RawRtuOverTcpTransport(BaseModbusTransport):
             ]
         )
         return _append_crc(payload)
+
+    @staticmethod
+    def _build_write_single_frame(slave_id: int, address: int, value: int) -> bytes:
+        return RawRtuOverTcpTransport._build_write_single_pdu(slave_id, 6, address, value)
+
+    @staticmethod
+    def _build_write_single_coil_frame(slave_id: int, address: int, value: bool) -> bytes:
+        return RawRtuOverTcpTransport._build_write_single_pdu(
+            slave_id, 5, address, 0xFF00 if value else 0x0000
+        )
 
     @staticmethod
     def _build_write_multiple_frame(slave_id: int, address: int, values: list[int]) -> bytes:
@@ -238,7 +255,7 @@ class RawRtuOverTcpTransport(BaseModbusTransport):
 
         if self._is_exception_function(resp_func, expected_function=function):
             return await self._read_exception_response(raw_header, function=resp_func)
-        if function in (3, 4):
+        if function in (1, 2, 3, 4):
             return await self._read_register_data_response(raw_header)
         return await self._read_write_body_response(raw_header)
 
@@ -256,6 +273,13 @@ class RawRtuOverTcpTransport(BaseModbusTransport):
         if len(data) != expected_bytes:
             raise ModbusIOException("Invalid byte count in RTU response")
         return [int.from_bytes(data[i : i + 2], "big") for i in range(0, len(data), 2)]
+
+    @staticmethod
+    def _decode_bits(data: bytes, *, count: int) -> list[bool]:
+        expected_bytes = (count + 7) // 8
+        if len(data) != expected_bytes:
+            raise ModbusIOException("Invalid byte count in RTU response")
+        return [bool((data[i // 8] >> (i % 8)) & 1) for i in range(count)]
 
     @staticmethod
     def _validate_write_echo(response: bytes, *, address: int, expected_value: int) -> None:
@@ -352,6 +376,77 @@ class RawRtuOverTcpTransport(BaseModbusTransport):
             frame = self._build_write_multiple_frame(slave_id, address, values)
             response = await self._send_frame(frame, slave_id, 16)
             self._validate_write_echo(response, address=address, expected_value=len(values))
+            return RawModbusWriteResponse()
+
+        return await self._execute(_invoke, ensure_connection=True)
+
+    async def _read_bits_common(
+        self, *, slave_id: int, address: int, count: int, function: int
+    ) -> RawModbusBitResponse:
+        frame = self._build_read_frame(slave_id, function, address, count)
+        data = await self._send_frame(frame, slave_id, function)
+        return RawModbusBitResponse(self._decode_bits(data, count=count))
+
+    async def read_coils(
+        self,
+        slave_id: int,
+        address: int,
+        *,
+        count: int,
+        attempt: int = 1,
+    ) -> Any:
+        _ = attempt
+        self._validate_slave_id(slave_id)
+        self._validate_bit_read_count(count)
+
+        async def _invoke() -> RawModbusBitResponse:
+            return await self._read_bits_common(
+                slave_id=slave_id,
+                address=address,
+                count=count,
+                function=1,
+            )
+
+        return await self._execute(_invoke, ensure_connection=True)
+
+    async def read_discrete_inputs(
+        self,
+        slave_id: int,
+        address: int,
+        *,
+        count: int,
+        attempt: int = 1,
+    ) -> Any:
+        _ = attempt
+        self._validate_slave_id(slave_id)
+        self._validate_bit_read_count(count)
+
+        async def _invoke() -> RawModbusBitResponse:
+            return await self._read_bits_common(
+                slave_id=slave_id,
+                address=address,
+                count=count,
+                function=2,
+            )
+
+        return await self._execute(_invoke, ensure_connection=True)
+
+    async def write_coil(
+        self,
+        slave_id: int,
+        address: int,
+        *,
+        value: bool,
+        attempt: int = 1,
+    ) -> Any:
+        _ = attempt
+        self._validate_slave_id(slave_id)
+
+        async def _invoke() -> RawModbusWriteResponse:
+            coil_value = 0xFF00 if value else 0x0000
+            frame = self._build_write_single_coil_frame(slave_id, address, bool(value))
+            response = await self._send_frame(frame, slave_id, 5)
+            self._validate_write_echo(response, address=address, expected_value=coil_value)
             return RawModbusWriteResponse()
 
         return await self._execute(_invoke, ensure_connection=True)

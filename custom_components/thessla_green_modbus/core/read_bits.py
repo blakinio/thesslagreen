@@ -2,12 +2,28 @@
 
 from __future__ import annotations
 
+import inspect
 from typing import Any
 
 from pymodbus.exceptions import ConnectionException, ModbusException
 
 from ..registers.read_planner import chunk_register_range
 from .retry import _PermanentModbusError
+
+
+def _ensure_bit_connection(owner: Any, method_name: str) -> None:
+    """Raise ConnectionException unless a connected client or bit-capable transport exists."""
+    client = owner.device_client.client
+    if client is not None and getattr(client, "connected", True):
+        return
+    transport = getattr(owner.device_client, "_transport", None)
+    if (
+        transport is not None
+        and transport.is_connected()
+        and inspect.iscoroutinefunction(getattr(transport, method_name, None))
+    ):
+        return
+    raise ConnectionException("Modbus client is not connected")
 
 
 async def read_coil_registers_optimized(owner: Any) -> dict[str, Any]:
@@ -17,9 +33,7 @@ async def read_coil_registers_optimized(owner: Any) -> dict[str, Any]:
     if "coil_registers" not in owner.device_client._register_groups:
         return data
 
-    client = owner.device_client.client
-    if client is None or not getattr(client, "connected", True):
-        raise ConnectionException("Modbus client is not connected")
+    _ensure_bit_connection(owner, "read_coils")
 
     failed: set[str] = getattr(owner, "_failed_registers", set())
 
@@ -78,9 +92,7 @@ async def read_discrete_inputs_optimized(owner: Any) -> dict[str, Any]:
     if "discrete_inputs" not in owner.device_client._register_groups:
         return data
 
-    client = owner.device_client.client
-    if client is None or not getattr(client, "connected", True):
-        raise ConnectionException("Modbus client is not connected")
+    _ensure_bit_connection(owner, "read_discrete_inputs")
 
     failed: set[str] = getattr(owner, "_failed_registers", set())
 
