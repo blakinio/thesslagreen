@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -237,6 +238,19 @@ class _CoordinatorScheduleMixin:
             attempt=attempt,
         )
 
+    async def _write_coil_single(self, address: int, value: bool, attempt: int) -> Any:
+        """Write a single coil via transport or call_modbus (injects slave_id)."""
+        transport = getattr(self._device_client, "_transport", None)
+        write_coil_fn = getattr(transport, "write_coil", None) if transport is not None else None
+        if inspect.iscoroutinefunction(write_coil_fn):
+            return await write_coil_fn(self._device_client.slave_id, address, value=bool(value))
+        return await self._device_client._call_modbus(
+            self._device_client._get_client_method("write_coil"),
+            address=address,
+            value=bool(value),
+            attempt=attempt,
+        )
+
     def _resolve_write_definition(self, register_name: str) -> Any | None:
         """Resolve writable register definition or log an error."""
         try:
@@ -405,12 +419,7 @@ class _CoordinatorScheduleMixin:
                 attempt=attempt,
             )
         elif definition.function == 1:
-            response = await self._device_client._call_modbus(
-                self._device_client._get_client_method("write_coil"),
-                address=address,
-                value=bool(scalar_value),
-                attempt=attempt,
-            )
+            response = await self._write_coil_single(address, bool(scalar_value), attempt)
         else:
             _LOGGER.error("Register %s is not writable", register_name)
             return None, False

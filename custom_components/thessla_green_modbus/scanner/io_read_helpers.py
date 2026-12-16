@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 from dataclasses import dataclass
 from typing import Any, cast
@@ -51,6 +52,47 @@ def append_read_block(results: list[int], block: list[int] | None) -> bool:
 def build_success_result(response: Any) -> list[int]:
     """Build normalized register-read success payload from Modbus response."""
     return cast(list[int], response.registers)
+
+
+def resolve_bit_read_transport(scanner: Any, client: Any, method_name: str) -> Any | None:
+    """Return async transport bit-read callable when no raw client owns the call."""
+    transport = getattr(scanner, "_transport", None)
+    if transport is None:
+        return None
+    transport_client = getattr(transport, "client", None)
+    if client is None or (client is getattr(scanner, "_client", None) and transport_client is None):
+        method = getattr(transport, method_name, None)
+        if inspect.iscoroutinefunction(method):
+            return method
+    return None
+
+
+async def execute_bit_read_attempt(
+    scanner: Any,
+    *,
+    transport_fn: Any | None,
+    client: Any,
+    method_name: str,
+    address: int,
+    count: int,
+    attempt: int,
+    call_modbus_with_fallback: Any,
+) -> Any:
+    """Execute one coil or discrete-input read attempt via transport or client."""
+    if transport_fn is not None:
+        return await transport_fn(scanner.slave_id, address, count=count)
+    return await call_modbus_with_fallback(
+        scanner,
+        getattr(client, method_name),
+        scanner.slave_id,
+        address,
+        count=count,
+        attempt=attempt,
+        retry=scanner.retry,
+        timeout=scanner.timeout,
+        backoff=scanner.backoff,
+        backoff_jitter=scanner.backoff_jitter,
+    )
 
 
 def normalize_bit_read_result(response: Any, count: int) -> list[bool] | None:

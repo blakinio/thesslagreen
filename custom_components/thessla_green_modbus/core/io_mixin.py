@@ -6,6 +6,7 @@ and ThesslaGreenModbusCoordinator.  coordinator/io.py (shim) was removed.
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
@@ -75,28 +76,35 @@ class _ModbusIOMixin:
     def _process_register_value(self, register_name: str, value: int) -> Any: ...
     def _clear_register_failure(self, name: str) -> None: ...
     def _mark_registers_failed(self, names: Iterable[str | None]) -> None: ...
+    async def _read_bits_transport(
+        self, method_name: str, address: int, *, count: int, attempt: int = 1
+    ) -> Any:
+        client = getattr(self.device_client, "client", None)
+        if client:
+            return await self._call_modbus(
+                getattr(client, method_name),
+                address,
+                count=count,
+                attempt=attempt,
+            )
+        transport = getattr(self.device_client, "_transport", None)
+        transport_fn = getattr(transport, method_name, None) if transport is not None else None
+        if inspect.iscoroutinefunction(transport_fn):
+            return await transport_fn(
+                self.device_client.slave_id, address, count=count, attempt=attempt
+            )
+        raise ConnectionException("Modbus client is not connected")
+
     async def _read_coils_transport(
         self, _slave_id: int, address: int, *, count: int, attempt: int = 1
     ) -> Any:
-        if not self.device_client.client:
-            raise ConnectionException("Modbus client is not connected")
-        return await self._call_modbus(
-            self.device_client.client.read_coils,
-            address,
-            count=count,
-            attempt=attempt,
-        )
+        return await self._read_bits_transport("read_coils", address, count=count, attempt=attempt)
 
     async def _read_discrete_inputs_transport(
         self, _slave_id: int, address: int, *, count: int, attempt: int = 1
     ) -> Any:
-        if not self.device_client.client:
-            raise ConnectionException("Modbus client is not connected")
-        return await self._call_modbus(
-            self.device_client.client.read_discrete_inputs,
-            address,
-            count=count,
-            attempt=attempt,
+        return await self._read_bits_transport(
+            "read_discrete_inputs", address, count=count, attempt=attempt
         )
 
     async def _call_modbus(

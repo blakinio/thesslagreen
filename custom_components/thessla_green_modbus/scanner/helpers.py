@@ -103,6 +103,9 @@ SAFE_REGISTERS: list[tuple[int, str]] = [
     (4, "version_major"),
     (4, "version_minor"),
     (3, "date_time"),
+    (3, "date_time_ddtt"),
+    (3, "date_time_ggmm"),
+    (3, "date_time_sscc"),
 ]
 
 __all__ = [

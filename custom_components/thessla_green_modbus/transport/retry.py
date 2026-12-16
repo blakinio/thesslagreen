@@ -45,6 +45,7 @@ def _is_unsupported_register_error(exc: BaseException) -> bool:
         "illegal address",
         "unsupported register",
         "exception code 2",
+        "modbus exception 2",
     )
     return any(token in message for token in unsupported_tokens)
 

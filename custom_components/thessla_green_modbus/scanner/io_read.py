@@ -27,10 +27,12 @@ from .io_read_helpers import (
     build_register_chunks,
     build_success_result,
     classify_skip_range,
+    execute_bit_read_attempt,
     log_read_abort,
     log_read_failure,
     mark_failed_addresses,
     normalize_bit_read_result,
+    resolve_bit_read_transport,
     should_log_terminal_failure,
 )
 
@@ -290,7 +292,7 @@ def _handle_input_read_exception(
         return False, True
     if isinstance(exc, (ModbusException, ConnectionException)):
         track_input_failure(scanner, count, address)
-        return False, False
+        return False, classify_transport_error(exc).kind is ErrorKind.UNSUPPORTED_REGISTER
     raise exc
 
 
@@ -629,7 +631,7 @@ def _handle_holding_read_exception(
         return False, False
     if isinstance(exc, (ModbusException, ConnectionException)):
         track_holding_failure(scanner, count, address)
-        return False, False
+        return False, classify_transport_error(exc).kind is ErrorKind.UNSUPPORTED_REGISTER
     if isinstance(exc, OSError):
         _LOGGER.error(
             "Unexpected error reading holding %d on attempt %d: %s",
@@ -714,21 +716,21 @@ async def read_bit_registers(
     client, address, count = _normalize_bit_read_request(
         scanner, client_or_address, address_or_count, count
     )
-    client = _resolve_bit_read_client(scanner, client)
+    transport_fn = resolve_bit_read_transport(scanner, client, method_name)
+    if transport_fn is None:
+        client = _resolve_bit_read_client(scanner, client)
 
     for attempt in range(1, scanner.retry + 1):
         try:
-            response: Any = await _call_modbus_with_fallback(
+            response = await execute_bit_read_attempt(
                 scanner,
-                getattr(client, method_name),
-                scanner.slave_id,
-                address,
+                transport_fn=transport_fn,
+                client=client,
+                method_name=method_name,
+                address=address,
                 count=count,
                 attempt=attempt,
-                retry=scanner.retry,
-                timeout=scanner.timeout,
-                backoff=scanner.backoff,
-                backoff_jitter=scanner.backoff_jitter,
+                call_modbus_with_fallback=_call_modbus_with_fallback,
             )
             if (normalized_bits := normalize_bit_read_result(response, count)) is not None:
                 return normalized_bits
@@ -739,7 +741,9 @@ async def read_bit_registers(
                 address,
                 attempt,
             )
-        except (ModbusException, ConnectionException):
+        except (ModbusException, ConnectionException) as exc:
+            if classify_transport_error(exc).kind is ErrorKind.UNSUPPORTED_REGISTER:
+                break
             client = await _attempt_bit_reconnect(scanner, client)
         except asyncio.CancelledError:
             raise
